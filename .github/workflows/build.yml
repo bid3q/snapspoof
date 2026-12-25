@@ -1,0 +1,33 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch fishhook
+        run: git clone --depth=1 https://github.com/facebook/fishhook.git fishhook
+
+      - name: Install theos
+        run: |
+          brew install ldid xz
+          git clone --recursive --depth=1 https://github.com/theos/theos.git $HOME/theos
+          mkdir -p $HOME/theos/sdks
+          curl -Ls https://github.com/theos/sdks/archive/master.tar.gz | tar xz -C $HOME/theos/sdks --strip=1
+
+      - name: Build
+        run: |
+          export THEOS=$HOME/theos
+          make clean || true
+          make package FINALPACKAGE=1
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapspoof
+          path: .theos/obj
