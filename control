@@ -1,0 +1,8 @@
+Package: com.wreck.snapspoof
+Name: snapspoof
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Snapchat device spoof
+Maintainer: wreck
+Author: wreck
+Section: Tweaks
