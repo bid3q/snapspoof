@@ -1,11 +1,13 @@
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
-#import <Security/SecTask.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <sys/sysctl.h>
 #import <string.h>
 #include "fishhook/fishhook.h"
+
+typedef struct __SecTask *SecTaskRef;
+extern CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef task, CFStringRef entitlement, CFErrorRef *error);
 
 // ═════════ helpers ═════════
 
@@ -107,9 +109,9 @@ static int my_csops(pid_t pid, uint32_t ops, void *addr, size_t size) {
     int r = orig_csops(pid, ops, addr, size);
     if (ops == 0 && addr && size >= 4) {
         uint32_t *p = (uint32_t *)addr;
-        *p &= ~0x10000000u; // CS_DEBUGGED
-        *p &= ~0x100u;      // CS_HARD
-        *p &= ~0x10u;       // CS_GET_TASK_ALLOW
+        *p &= ~0x10000000u;
+        *p &= ~0x100u;
+        *p &= ~0x10u;
     }
     return r;
 }
