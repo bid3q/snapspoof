@@ -252,6 +252,49 @@ static void init_appattest(void) {
     }
 }
 
+// ═════════ Zero activation bypass ═════════
+
+static BOOL fake_unlock(id self, SEL _cmd, id license, NSError **error) {
+    if (error) *error = nil;
+    return YES;
+}
+
+static void fake_activate_after(id self, SEL _cmd, id arg) {
+    // نبلع النداء بدون تنفيذ شرط التفعيل
+}
+
+static void hook_zero_activation(void) {
+    int numClasses = objc_getClassList(NULL, 0);
+    if (numClasses <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * numClasses);
+    numClasses = objc_getClassList(classes, numClasses);
+
+    SEL selUnlock = sel_registerName("unlockWithLicenseFromString:error:");
+    SEL selActivate = sel_registerName("ActivateTheFollowingCodeAfter:");
+    SEL selActivateHandler = sel_registerName("ActivateTheFollowingCodeAfter:handler:");
+
+    for (int i = 0; i < numClasses; i++) {
+        Class cls = classes[i];
+        Method m;
+
+        m = class_getInstanceMethod(cls, selUnlock);
+        if (m) method_setImplementation(m, (IMP)fake_unlock);
+        m = class_getClassMethod(cls, selUnlock);
+        if (m) method_setImplementation(m, (IMP)fake_unlock);
+
+        m = class_getInstanceMethod(cls, selActivate);
+        if (m) method_setImplementation(m, (IMP)fake_activate_after);
+        m = class_getClassMethod(cls, selActivate);
+        if (m) method_setImplementation(m, (IMP)fake_activate_after);
+
+        m = class_getInstanceMethod(cls, selActivateHandler);
+        if (m) method_setImplementation(m, (IMP)fake_activate_after);
+        m = class_getClassMethod(cls, selActivateHandler);
+        if (m) method_setImplementation(m, (IMP)fake_activate_after);
+    }
+    free(classes);
+}
+
 // ═════════ constructor ═════════
 
 __attribute__((constructor))
@@ -305,4 +348,14 @@ static void init_spoof(void) {
     }
 
     init_appattest();
+
+    hook_zero_activation();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        hook_zero_activation();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        hook_zero_activation();
+    });
 }
