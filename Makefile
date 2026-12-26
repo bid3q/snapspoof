@@ -1,4 +1,4 @@
-ARCHS = arm64 arm64e
+ARCHS = arm64
 TARGET = iphone:clang:latest:15.0
 INSTALL_TARGET_PROCESSES = Snapchat
 
