@@ -161,6 +161,76 @@ static NSUUID *fake_idfv(id self, SEL _cmd) {
 static NSString *fake_name(id self, SEL _cmd) { return @"iPhone"; }
 static NSString *fake_model(id self, SEL _cmd) { return @"iPhone"; }
 
+// ═════════ App Attest / DeviceCheck bypass ═════════
+
+static void init_appattest(void) {
+    Class dcService = objc_getClass("DCAppAttestService");
+    if (dcService) {
+        Method isSup = class_getInstanceMethod(dcService, @selector(isSupported));
+        if (isSup) {
+            method_setImplementation(isSup, imp_implementationWithBlock(^BOOL(id self) {
+                return YES;
+            }));
+        }
+
+        Method genKey = class_getInstanceMethod(dcService, @selector(generateKeyWithCompletionHandler:));
+        if (genKey) {
+            method_setImplementation(genKey, imp_implementationWithBlock(^(id self, void (^completion)(NSString *, NSError *)) {
+                if (completion) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion(@"c2FtcGxlLWtleS1pZAAAAA==", nil);
+                    });
+                }
+            }));
+        }
+
+        Method attest = class_getInstanceMethod(dcService, @selector(attestKey:clientDataHash:completionHandler:));
+        if (attest) {
+            method_setImplementation(attest, imp_implementationWithBlock(^(id self, NSString *keyId, NSData *hash, void (^completion)(NSData *, NSError *)) {
+                if (completion) {
+                    uint8_t buf[256];
+                    for (int i = 0; i < 256; i++) buf[i] = (uint8_t)(i ^ 0xA5);
+                    NSData *fake = [NSData dataWithBytes:buf length:256];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion(fake, nil);
+                    });
+                }
+            }));
+        }
+
+        Method assertion = class_getInstanceMethod(dcService, @selector(generateAssertion:clientDataHash:completionHandler:));
+        if (assertion) {
+            method_setImplementation(assertion, imp_implementationWithBlock(^(id self, NSString *keyId, NSData *hash, void (^completion)(NSData *, NSError *)) {
+                if (completion) {
+                    uint8_t buf[128];
+                    for (int i = 0; i < 128; i++) buf[i] = (uint8_t)((i * 7) ^ 0x5A);
+                    NSData *fake = [NSData dataWithBytes:buf length:128];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion(fake, nil);
+                    });
+                }
+            }));
+        }
+    }
+
+    Class dcDevice = objc_getClass("DCDevice");
+    if (dcDevice) {
+        Method genTok = class_getInstanceMethod(dcDevice, @selector(generateTokenWithCompletionHandler:));
+        if (genTok) {
+            method_setImplementation(genTok, imp_implementationWithBlock(^(id self, void (^completion)(NSData *, NSError *)) {
+                if (completion) {
+                    uint8_t buf[32];
+                    for (int i = 0; i < 32; i++) buf[i] = (uint8_t)(i * 3 + 0x11);
+                    NSData *fake = [NSData dataWithBytes:buf length:32];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion(fake, nil);
+                    });
+                }
+            }));
+        }
+    }
+}
+
 // ═════════ constructor ═════════
 
 __attribute__((constructor))
@@ -214,4 +284,6 @@ static void init_spoof(void) {
         m = class_getInstanceMethod(UIDeviceClass, @selector(model));
         if (m) method_setImplementation(m, (IMP)fake_model);
     }
+
+    init_appattest();
 }
