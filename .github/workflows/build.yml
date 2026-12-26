@@ -6,19 +6,35 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make git curl xz-utils lld llvm clang
+          curl -Ls https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64 -o /tmp/ldid
+          chmod +x /tmp/ldid
+          sudo mv /tmp/ldid /usr/local/bin/ldid
+          sudo ln -sf $(ls /usr/lib/llvm-*/bin/llvm-lipo | head -1) /usr/local/bin/lipo
+          sudo ln -sf $(ls /usr/lib/llvm-*/bin/llvm-strip | head -1) /usr/local/bin/llvm-strip
 
       - name: Fetch fishhook
         run: git clone --depth=1 https://github.com/facebook/fishhook.git fishhook
 
       - name: Install theos
         run: |
-          brew install ldid xz
           git clone --recursive --depth=1 https://github.com/theos/theos.git $HOME/theos
           mkdir -p $HOME/theos/sdks
           curl -Ls https://github.com/theos/sdks/archive/master.tar.gz | tar xz -C $HOME/theos/sdks --strip=1
+          mkdir -p $HOME/theos/toolchain/linux/iphone/bin
+          printf '#!/bin/bash\nexec /usr/bin/clang -fuse-ld=lld "$@"\n' > $HOME/theos/toolchain/linux/iphone/bin/clang
+          printf '#!/bin/bash\nexec /usr/bin/clang++ -fuse-ld=lld "$@"\n' > $HOME/theos/toolchain/linux/iphone/bin/clang++
+          printf '#!/bin/bash\nexec /usr/local/bin/llvm-strip "$@"\n' > $HOME/theos/toolchain/linux/iphone/bin/strip
+          chmod +x $HOME/theos/toolchain/linux/iphone/bin/clang $HOME/theos/toolchain/linux/iphone/bin/clang++ $HOME/theos/toolchain/linux/iphone/bin/strip
+          ln -sf /usr/local/bin/lipo $HOME/theos/toolchain/linux/iphone/bin/lipo
+          ln -sf /usr/local/bin/ldid $HOME/theos/toolchain/linux/iphone/bin/ldid
 
       - name: Build
         run: |
