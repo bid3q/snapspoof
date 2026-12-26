@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
+#import <Security/SecTask.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <sys/sysctl.h>
@@ -71,26 +72,22 @@ static NSString *makeIDFV(NSString *seed) {
     NSArray *variants = @[@"8", @"9", @"A", @"B"];
     NSString *variant = variants[h3 & 3];
     return [NSString stringWithFormat:@"%@-%@-4%@-%@%@-%@%@",
-        hexStr(h1, 8),
-        hexStr(h2, 4),
-        hexStr(h2 >> 4, 3),
-        variant,
-        hexStr(h3 >> 4, 3),
-        hexStr(h4, 8),
-        hexStr(h5, 4)];
+        hexStr(h1, 8), hexStr(h2, 4), hexStr(h2 >> 4, 3),
+        variant, hexStr(h3 >> 4, 3), hexStr(h4, 8), hexStr(h5, 4)];
 }
 
 // ═════════ globals ═════════
 
 static NSString *gSeed, *gUDID, *gSerial, *gMLB, *gIDFV, *gWifiMAC, *gBleMAC;
 
-// ═════════ fishhook originals ═════════
+// ═════════ originals ═════════
 
 static CFStringRef (*orig_MGGetStringAnswer)(CFStringRef) = NULL;
 static int (*orig_csops)(pid_t, uint32_t, void *, size_t) = NULL;
 static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t) = NULL;
 static OSStatus (*orig_SecItemCopyMatching)(CFDictionaryRef, CFTypeRef *) = NULL;
 static const char *(*orig_dyld_get_image_name)(uint32_t) = NULL;
+static CFTypeRef (*orig_SecTaskCopyValueForEntitlement)(SecTaskRef, CFStringRef, CFErrorRef *) = NULL;
 
 // ═════════ hooks ═════════
 
@@ -110,8 +107,9 @@ static int my_csops(pid_t pid, uint32_t ops, void *addr, size_t size) {
     int r = orig_csops(pid, ops, addr, size);
     if (ops == 0 && addr && size >= 4) {
         uint32_t *p = (uint32_t *)addr;
-        *p &= ~0x10000000u;
-        *p &= ~0x100u;
+        *p &= ~0x10000000u; // CS_DEBUGGED
+        *p &= ~0x100u;      // CS_HARD
+        *p &= ~0x10u;       // CS_GET_TASK_ALLOW
     }
     return r;
 }
@@ -153,7 +151,28 @@ static const char *my_dyld_get_image_name(uint32_t idx) {
     return p;
 }
 
-// ═════════ UIDevice swizzle ═════════
+// ═════════ entitlements spoof ═════════
+
+static CFTypeRef my_SecTaskCopyValueForEntitlement(SecTaskRef task, CFStringRef entitlement, CFErrorRef *error) {
+    if (entitlement) {
+        NSString *e = (__bridge NSString *)entitlement;
+        if ([e isEqualToString:@"get-task-allow"])
+            return (__bridge_retained CFTypeRef)@NO;
+        if ([e isEqualToString:@"application-identifier"])
+            return (__bridge_retained CFTypeRef)@"3MY7A92V5W.com.toyopagroup.picaboo";
+        if ([e isEqualToString:@"com.apple.developer.team-identifier"])
+            return (__bridge_retained CFTypeRef)@"3MY7A92V5W";
+        if ([e isEqualToString:@"keychain-access-groups"])
+            return (__bridge_retained CFTypeRef)@[@"3MY7A92V5W.com.toyopagroup.picaboo"];
+        if ([e isEqualToString:@"aps-environment"])
+            return (__bridge_retained CFTypeRef)@"production";
+        if ([e isEqualToString:@"com.apple.developer.devicecheck.appattest-environment"])
+            return (__bridge_retained CFTypeRef)@"production";
+    }
+    return orig_SecTaskCopyValueForEntitlement(task, entitlement, error);
+}
+
+// ═════════ UIDevice ═════════
 
 static NSUUID *fake_idfv(id self, SEL _cmd) {
     return [[NSUUID alloc] initWithUUIDString:gIDFV];
@@ -161,7 +180,7 @@ static NSUUID *fake_idfv(id self, SEL _cmd) {
 static NSString *fake_name(id self, SEL _cmd) { return @"iPhone"; }
 static NSString *fake_model(id self, SEL _cmd) { return @"iPhone"; }
 
-// ═════════ App Attest / DeviceCheck bypass ═════════
+// ═════════ App Attest bypass ═════════
 
 static void init_appattest(void) {
     Class dcService = objc_getClass("DCAppAttestService");
@@ -235,10 +254,9 @@ static void init_appattest(void) {
 
 __attribute__((constructor))
 static void init_spoof(void) {
-    void *mg = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_GLOBAL);
-    if (!mg) {
-        mg = dlopen("/System/Library/PrivateFrameworks/MobileGestalt.framework/MobileGestalt", RTLD_LAZY | RTLD_GLOBAL);
-    }
+    dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_GLOBAL);
+    dlopen("/System/Library/PrivateFrameworks/MobileGestalt.framework/MobileGestalt", RTLD_LAZY | RTLD_GLOBAL);
+
     typedef CFStringRef (*MG_t)(CFStringRef);
     MG_t realMG = (MG_t)dlsym(RTLD_DEFAULT, "MGGetStringAnswer");
     NSString *realUDID = @"";
@@ -253,9 +271,7 @@ static void init_spoof(void) {
 
     NSString *prefix = @"00008110";
     NSRange dash = [realUDID rangeOfString:@"-"];
-    if (dash.location != NSNotFound) {
-        prefix = [realUDID substringToIndex:dash.location];
-    }
+    if (dash.location != NSNotFound) prefix = [realUDID substringToIndex:dash.location];
 
     gSeed = [@"spoof:" stringByAppendingString:realUDID];
     gUDID = makeUDID(prefix, gSeed);
@@ -271,6 +287,7 @@ static void init_spoof(void) {
         {"sysctl", (void *)my_sysctl, (void **)&orig_sysctl},
         {"SecItemCopyMatching", (void *)my_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching},
         {"_dyld_get_image_name", (void *)my_dyld_get_image_name, (void **)&orig_dyld_get_image_name},
+        {"SecTaskCopyValueForEntitlement", (void *)my_SecTaskCopyValueForEntitlement, (void **)&orig_SecTaskCopyValueForEntitlement},
     };
     rebind_symbols(rebinds, sizeof(rebinds) / sizeof(rebinds[0]));
 
