@@ -58,8 +58,6 @@ static NSString *makeIDFV(NSString *seed) {
 }
 
 static NSString *gSeed, *gUDID, *gSerial, *gMLB, *gIDFV, *gWifiMAC, *gBleMAC;
-static NSMutableString *gVCLog = nil;
-static BOOL gDumped = NO;
 
 static CFStringRef (*orig_MGGetStringAnswer)(CFStringRef) = NULL;
 static int (*orig_csops)(pid_t, uint32_t, void *, size_t) = NULL;
@@ -166,50 +164,14 @@ static void init_appattest(void) {
     }
 }
 
-static void syncPasteboard(void) {
-    if (gVCLog) [[UIPasteboard generalPasteboard] setString:gVCLog];
-}
-
-static void dumpZeroClasses(void) {
-    if (!gVCLog) gVCLog = [NSMutableString new];
-    [gVCLog appendString:@"\n=== DUMP START ===\n"];
-    int numClasses = objc_getClassList(NULL, 0);
-    if (numClasses <= 0) { syncPasteboard(); return; }
-    Class *classes = (Class *)malloc(sizeof(Class) * numClasses);
-    numClasses = objc_getClassList(classes, numClasses);
-    NSArray *kws = @[@"zero", @"zl", @"zr", @"pledge", @"activ", @"licen", @"prem", @"paid", @"trial", @"unlock", @"gate", @"verify", @"vip"];
-    int found = 0;
-
-    for (int i = 0; i < numClasses; i++) {
-        Class cls = classes[i];
-        const char *cname = class_getName(cls);
-        if (!cname) continue;
-        NSString *name = [NSString stringWithUTF8String:cname];
-        if ([name hasPrefix:@"UI"] || [name hasPrefix:@"NS"] || [name hasPrefix:@"_UI"]) continue;
-        NSString *lower = [name lowercaseString];
-        BOOL match = NO;
-        for (NSString *kw in kws) { if ([lower containsString:kw]) { match = YES; break; } }
-        if (!match) continue;
-        found++;
-        [gVCLog appendFormat:@"C: %@\n", name];
-        unsigned int cnt = 0;
-        Method *ms = class_copyMethodList(cls, &cnt);
-        for (unsigned int j = 0; j < cnt && j < 40; j++)
-            [gVCLog appendFormat:@"  - %s\n", sel_getName(method_getName(ms[j]))];
-        free(ms);
-        Class meta = object_getClass(cls);
-        if (meta) {
-            ms = class_copyMethodList(meta, &cnt);
-            for (unsigned int j = 0; j < cnt && j < 20; j++)
-                [gVCLog appendFormat:@"  + %s\n", sel_getName(method_getName(ms[j]))];
-            free(ms);
-        }
-        if (found > 80) break;
-    }
-    free(classes);
-    [gVCLog appendFormat:@"\n=== DUMP END (found %d) ===\n", found];
-    gDumped = YES;
-    syncPasteboard();
+static BOOL shouldBlockVC(UIViewController *vc) {
+    if (!vc) return NO;
+    const char *name = object_getClassName(vc);
+    if (!name) return NO;
+    NSString *s = [NSString stringWithUTF8String:name];
+    if ([s isEqualToString:@"SIGAlertDialog"]) return YES;
+    if ([s containsString:@"ZeroSnap"] || [s containsString:@"Pledge"] || [s containsString:@"Activation"]) return YES;
+    return NO;
 }
 
 static void hook_vc(void) {
@@ -219,28 +181,18 @@ static void hook_vc(void) {
     if (mp) {
         IMP orig = method_getImplementation(mp);
         method_setImplementation(mp, imp_implementationWithBlock(^(id self, UIViewController *vc, BOOL animated, void (^completion)(void)) {
-            if (!gVCLog) gVCLog = [NSMutableString new];
-            [gVCLog appendFormat:@"PRESENT: %s -> %s\n", object_getClassName(self), object_getClassName(vc)];
-            syncPasteboard();
+            if (shouldBlockVC(vc)) {
+                NSLog(@"[spoof] blocked VC: %s", object_getClassName(vc));
+                if (completion) completion();
+                return;
+            }
             ((void(*)(id, SEL, UIViewController*, BOOL, void(^)(void)))orig)(self, @selector(presentViewController:animated:completion:), vc, animated, completion);
-        }));
-    }
-    Method ma = class_getInstanceMethod(vcClass, @selector(viewDidAppear:));
-    if (ma) {
-        IMP orig = method_getImplementation(ma);
-        method_setImplementation(ma, imp_implementationWithBlock(^(id self, BOOL animated) {
-            if (!gVCLog) gVCLog = [NSMutableString new];
-            [gVCLog appendFormat:@"APPEAR: %s\n", object_getClassName(self)];
-            syncPasteboard();
-            ((void(*)(id, SEL, BOOL))orig)(self, @selector(viewDidAppear:), animated);
         }));
     }
 }
 
 __attribute__((constructor))
 static void init_spoof(void) {
-    gVCLog = [NSMutableString new];
-
     dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_GLOBAL);
     dlopen("/System/Library/PrivateFrameworks/MobileGestalt.framework/MobileGestalt", RTLD_LAZY | RTLD_GLOBAL);
 
@@ -285,11 +237,4 @@ static void init_spoof(void) {
 
     init_appattest();
     hook_vc();
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ dumpZeroClasses(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ dumpZeroClasses(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(7.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ dumpZeroClasses(); });
 }
