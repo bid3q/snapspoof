@@ -58,6 +58,7 @@ static NSString *makeIDFV(NSString *seed) {
 }
 
 static NSString *gSeed, *gUDID, *gSerial, *gMLB, *gIDFV, *gWifiMAC, *gBleMAC;
+static CFAbsoluteTime gBlockUntil = 0;
 
 static CFStringRef (*orig_MGGetStringAnswer)(CFStringRef) = NULL;
 static int (*orig_csops)(pid_t, uint32_t, void *, size_t) = NULL;
@@ -164,32 +165,250 @@ static void init_appattest(void) {
     }
 }
 
-static BOOL shouldBlockVC(UIViewController *vc) {
+// ═════════ Detection ═════════
+
+static NSString *extractTextFromView(UIView *v) {
+    if (!v) return nil;
+    NSMutableString *buf = nil;
+    if ([v isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)v;
+        buf = [NSMutableString string];
+        if (l.text.length) [buf appendString:l.text];
+        if (l.attributedText.length) [buf appendString:l.attributedText.string];
+    } else if ([v isKindOfClass:[UITextField class]]) {
+        UITextField *tf = (UITextField *)v;
+        buf = [NSMutableString string];
+        if (tf.placeholder.length) [buf appendString:tf.placeholder];
+        if (tf.attributedPlaceholder.length) [buf appendString:tf.attributedPlaceholder.string];
+        if (tf.text.length) [buf appendString:tf.text];
+    } else if ([v isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)v;
+        buf = [NSMutableString string];
+        NSString *t = [b titleForState:UIControlStateNormal];
+        if (t.length) [buf appendString:t];
+        if (b.titleLabel.text.length) [buf appendString:b.titleLabel.text];
+        if (b.titleLabel.attributedText.length) [buf appendString:b.titleLabel.attributedText.string];
+    } else if ([v isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)v;
+        buf = [NSMutableString string];
+        if (tv.text.length) [buf appendString:tv.text];
+        if (tv.attributedText.length) [buf appendString:tv.attributedText.string];
+    } else if ([v isKindOfClass:[UISearchBar class]]) {
+        UISearchBar *sb = (UISearchBar *)v;
+        buf = [NSMutableString string];
+        if (sb.placeholder.length) [buf appendString:sb.placeholder];
+        if (sb.text.length) [buf appendString:sb.text];
+    }
+    return buf.length ? buf : nil;
+}
+
+static BOOL textIsActivation(NSString *t) {
+    if (!t || !t.length) return NO;
+    NSString *l = [t lowercaseString];
+    return [l containsString:@"activation code"] ||
+           [l containsString:@"activtion code"] ||
+           [l containsString:@"don't have a code"] ||
+           [l containsString:@"dont have a code"] ||
+           [l containsString:@"this version is paid"] ||
+           [l containsString:@"requires purchasing"] ||
+           [l containsString:@"zerosnap"] ||
+           [l containsString:@"use of the modified version"];
+}
+
+static BOOL viewContainsActivation(UIView *v, int depth) {
+    if (!v || depth > 30) return NO;
+    NSString *t = extractTextFromView(v);
+    if (t && textIsActivation(t)) return YES;
+    NSArray<UIView *> *subs = v.subviews;
+    for (NSUInteger i = 0; i < subs.count; i++) {
+        if (viewContainsActivation(subs[i], depth + 1)) return YES;
+    }
+    return NO;
+}
+
+// ═════════ Killer ═════════
+
+static void hideViewAndAncestors(UIView *v) {
+    if (!v) return;
+    // ابحث عن VC المسؤول
+    UIResponder *r = v.nextResponder;
+    UIViewController *vc = nil;
+    while (r) {
+        if ([r isKindOfClass:[UIViewController class]]) { vc = (UIViewController *)r; break; }
+        r = r.nextResponder;
+    }
+
+    // 1) اضرب إخفاء كل السلسلة لين الـ window
+    UIView *curr = v;
+    for (int i = 0; i < 25 && curr; i++) {
+        curr.hidden = YES;
+        curr.alpha = 0.0;
+        curr.userInteractionEnabled = NO;
+        curr.clipsToBounds = YES;
+        if ([curr isKindOfClass:[UIWindow class]]) break;
+        curr = curr.superview;
+    }
+
+    // 2) امسح VC إذا معروض كـ modal
+    if (vc) {
+        UIViewController *presenter = vc.presentingViewController;
+        if (presenter && vc == presenter.presentedViewController) {
+            [presenter dismissViewControllerAnimated:NO completion:nil];
+        }
+    }
+}
+
+static void scanAndKill(UIView *v, int depth) {
+    if (!v || depth > 30) return;
+    NSString *t = extractTextFromView(v);
+    if (t && textIsActivation(t)) {
+        hideViewAndAncestors(v);
+        return;
+    }
+    NSArray<UIView *> *subs = v.subviews;
+    for (NSUInteger i = 0; i < subs.count; i++) {
+        scanAndKill(subs[i], depth + 1);
+    }
+}
+
+static void killActivationOverlays(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIApplication *app = [UIApplication sharedApplication];
+        NSArray<UIWindow *> *wins = app.windows;
+
+        // ضرب الشيتات المضافة كـ subview للـ window
+        for (UIWindow *w in wins) {
+            scanAndKill(w, 0);
+        }
+
+        // اضرب الـ presented VCs اللي فيها تفعيل
+        for (UIWindow *w in wins) {
+            UIViewController *root = w.rootViewController;
+            if (!root) continue;
+            UIViewController *presented = root.presentedViewController;
+            while (presented) {
+                if (presented.view && viewContainsActivation(presented.view, 0)) {
+                    [presented.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+                    break;
+                }
+                presented = presented.presentedViewController;
+            }
+        }
+
+        // خلّي الـ window الرئيسي هو الأمام
+        UIWindow *mainWin = nil;
+        for (UIWindow *w in wins) {
+            if (w.isKeyWindow) { mainWin = w; break; }
+        }
+        if (!mainWin && wins.count > 0) mainWin = wins.firstObject;
+        if (mainWin) {
+            mainWin.hidden = NO;
+            [mainWin makeKeyAndVisible];
+        }
+    });
+}
+
+// ═════════ Hooks ═════════
+
+static BOOL shouldBlockPresentedVC(UIViewController *vc) {
     if (!vc) return NO;
     const char *name = object_getClassName(vc);
     if (!name) return NO;
     NSString *s = [NSString stringWithUTF8String:name];
     if ([s isEqualToString:@"SIGAlertDialog"]) return YES;
-    if ([s containsString:@"ZeroSnap"] || [s containsString:@"Pledge"] || [s containsString:@"Activation"]) return YES;
+    if ([s containsString:@"ZeroSnap"] || [s containsString:@"Activation"] || [s containsString:@"Pledge"]) return YES;
     return NO;
 }
 
 static void hook_vc(void) {
     Class vcClass = objc_getClass("UIViewController");
     if (!vcClass) return;
+
+    // presentViewController:
     Method mp = class_getInstanceMethod(vcClass, @selector(presentViewController:animated:completion:));
     if (mp) {
         IMP orig = method_getImplementation(mp);
         method_setImplementation(mp, imp_implementationWithBlock(^(id self, UIViewController *vc, BOOL animated, void (^completion)(void)) {
-            if (shouldBlockVC(vc)) {
-                NSLog(@"[spoof] blocked VC: %s", object_getClassName(vc));
+            if (!vc) {
+                ((void(*)(id,SEL,UIViewController*,BOOL,void(^)(void)))orig)(self,@selector(presentViewController:animated:completion:),vc,animated,completion);
+                return;
+            }
+            if (shouldBlockPresentedVC(vc)) {
+                gBlockUntil = CFAbsoluteTimeGetCurrent() + 30.0;
+                dispatch_async(dispatch_get_main_queue(), ^{ killActivationOverlays(); });
                 if (completion) completion();
                 return;
             }
-            ((void(*)(id, SEL, UIViewController*, BOOL, void(^)(void)))orig)(self, @selector(presentViewController:animated:completion:), vc, animated, completion);
+            // فحص محتوى الـ VC إذا في كولداون
+            if (CFAbsoluteTimeGetCurrent() < gBlockUntil && vc.view && viewContainsActivation(vc.view, 0)) {
+                if (completion) completion();
+                return;
+            }
+            ((void(*)(id,SEL,UIViewController*,BOOL,void(^)(void)))orig)(self,@selector(presentViewController:animated:completion:),vc,animated,completion);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ killActivationOverlays(); });
+        }));
+    }
+
+    // viewDidAppear:
+    Method ma = class_getInstanceMethod(vcClass, @selector(viewDidAppear:));
+    if (ma) {
+        IMP orig = method_getImplementation(ma);
+        method_setImplementation(ma, imp_implementationWithBlock(^(id self, BOOL animated) {
+            ((void(*)(id,SEL,BOOL))orig)(self,@selector(viewDidAppear:),animated);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ killActivationOverlays(); });
+        }));
+    }
+
+    // viewWillLayoutSubviews:
+    Method ml = class_getInstanceMethod(vcClass, @selector(viewWillLayoutSubviews));
+    if (ml) {
+        IMP orig = method_getImplementation(ml);
+        method_setImplementation(ml, imp_implementationWithBlock(^(id self) {
+            ((void(*)(id,SEL))orig)(self,@selector(viewWillLayoutSubviews));
+            if (CFAbsoluteTimeGetCurrent() < gBlockUntil + 1.0) {
+                dispatch_async(dispatch_get_main_queue(), ^{ killActivationOverlays(); });
+            }
         }));
     }
 }
+
+static void hook_addSubview(void) {
+    Class UIViewClass = objc_getClass("UIView");
+    if (!UIViewClass) return;
+
+    // addSubview:
+    Method m = class_getInstanceMethod(UIViewClass, @selector(addSubview:));
+    if (m) {
+        IMP orig = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIView *self, UIView *sub) {
+            if (sub && CFAbsoluteTimeGetCurrent() < gBlockUntil && viewContainsActivation(sub, 0)) {
+                // احظر الإضافة
+                return;
+            }
+            ((void(*)(id,SEL,UIView*))orig)(self, @selector(addSubview:), sub);
+            if (sub && CFAbsoluteTimeGetCurrent() < gBlockUntil + 1.0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ killActivationOverlays(); });
+            }
+        }));
+    }
+
+    // insertSubview:atIndex:
+    Method m2 = class_getInstanceMethod(UIViewClass, @selector(insertSubview:atIndex:));
+    if (m2) {
+        IMP orig = method_getImplementation(m2);
+        method_setImplementation(m2, imp_implementationWithBlock(^(UIView *self, UIView *sub, NSInteger idx) {
+            if (sub && CFAbsoluteTimeGetCurrent() < gBlockUntil && viewContainsActivation(sub, 0)) {
+                return;
+            }
+            ((void(*)(id,SEL,UIView*,NSInteger))orig)(self, @selector(insertSubview:atIndex:), sub, idx);
+        }));
+    }
+}
+
+// ═════════ constructor ═════════
 
 __attribute__((constructor))
 static void init_spoof(void) {
@@ -237,4 +456,12 @@ static void init_spoof(void) {
 
     init_appattest();
     hook_vc();
+    hook_addSubview();
+
+    // مسح متكرر
+    double delays[] = { 0.4, 0.8, 1.2, 1.8, 2.5, 3.5, 4.5, 6.0, 8.0, 10.0, 12.5, 15.0, 18.0, 22.0, 26.0, 30.0 };
+    for (int i = 0; i < sizeof(delays)/sizeof(delays[0]); i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ killActivationOverlays(); });
+    }
 }
