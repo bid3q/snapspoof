@@ -324,6 +324,59 @@ static void hook_zero_activation(void) {
     free(classes);
 }
 
+// ═════════ NSUserDefaults activation spoof ═════════
+
+static BOOL keyMatchesActivation(NSString *key) {
+    if (!key) return NO;
+    NSString *lower = [key lowercaseString];
+    NSArray *patterns = @[@"activ", @"licen", @"paid", @"prem", @"subscri", @"zero", @"code", @"trial", @"unlock", @"verify", @"pledge", @"ispro", @"vip"];
+    for (NSString *p in patterns) {
+        if ([lower containsString:p]) return YES;
+    }
+    return NO;
+}
+
+static void hook_userdefaults(void) {
+    Class NSUserDefaultsClass = objc_getClass("NSUserDefaults");
+    if (!NSUserDefaultsClass) return;
+
+    Method boolM = class_getInstanceMethod(NSUserDefaultsClass, @selector(boolForKey:));
+    if (boolM) {
+        IMP orig = method_getImplementation(boolM);
+        method_setImplementation(boolM, imp_implementationWithBlock(^BOOL(id self, NSString *key) {
+            if (keyMatchesActivation(key)) return YES;
+            return ((BOOL(*)(id, SEL, NSString*))orig)(self, @selector(boolForKey:), key);
+        }));
+    }
+
+    Method objM = class_getInstanceMethod(NSUserDefaultsClass, @selector(objectForKey:));
+    if (objM) {
+        IMP orig = method_getImplementation(objM);
+        method_setImplementation(objM, imp_implementationWithBlock(^id(id self, NSString *key) {
+            if (keyMatchesActivation(key)) return @YES;
+            return ((id(*)(id, SEL, NSString*))orig)(self, @selector(objectForKey:), key);
+        }));
+    }
+
+    Method strM = class_getInstanceMethod(NSUserDefaultsClass, @selector(stringForKey:));
+    if (strM) {
+        IMP orig = method_getImplementation(strM);
+        method_setImplementation(strM, imp_implementationWithBlock(^NSString*(id self, NSString *key) {
+            if (keyMatchesActivation(key)) return @"activated";
+            return ((NSString*(*)(id, SEL, NSString*))orig)(self, @selector(stringForKey:), key);
+        }));
+    }
+
+    Method intM = class_getInstanceMethod(NSUserDefaultsClass, @selector(integerForKey:));
+    if (intM) {
+        IMP orig = method_getImplementation(intM);
+        method_setImplementation(intM, imp_implementationWithBlock(^NSInteger(id self, NSString *key) {
+            if (keyMatchesActivation(key)) return 1;
+            return ((NSInteger(*)(id, SEL, NSString*))orig)(self, @selector(integerForKey:), key);
+        }));
+    }
+}
+
 // ═════════ constructor ═════════
 
 __attribute__((constructor))
@@ -379,14 +432,15 @@ static void init_spoof(void) {
     init_appattest();
 
     hook_zero_activation();
+    hook_userdefaults();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
 }
