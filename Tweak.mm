@@ -81,6 +81,7 @@ static NSString *makeIDFV(NSString *seed) {
 // ═════════ globals ═════════
 
 static NSString *gSeed, *gUDID, *gSerial, *gMLB, *gIDFV, *gWifiMAC, *gBleMAC;
+static NSMutableString *gVCLog = nil;
 
 // ═════════ originals ═════════
 
@@ -252,135 +253,102 @@ static void init_appattest(void) {
     }
 }
 
-// ═════════ Zero activation bypass ═════════
+// ═════════ VC Logger & Zero Dumper ═════════
 
-static BOOL fake_unlock(id self, SEL _cmd, id license, NSError **error) {
-    if (error) *error = nil;
-    return YES;
+static void hook_vc_present(void) {
+    Class vcClass = objc_getClass("UIViewController");
+    if (!vcClass) return;
+    Method m = class_getInstanceMethod(vcClass, @selector(presentViewController:animated:completion:));
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id self, UIViewController *vc, BOOL animated, void (^completion)(void)) {
+        @try {
+            const char *selfName = object_getClassName(self);
+            const char *vcName = object_getClassName(vc);
+            if (gVCLog) {
+                [gVCLog appendFormat:@"PRESENT: %s -> %s\n", selfName, vcName];
+                [[UIPasteboard generalPasteboard] setString:gVCLog];
+            }
+        } @catch (NSException *e) {}
+        ((void(*)(id, SEL, UIViewController*, BOOL, void(^)(void)))orig)(self, @selector(presentViewController:animated:completion:), vc, animated, completion);
+    }));
 }
 
-static void fake_activate_after(id self, SEL _cmd, id arg) {
+static void hook_vc_appear(void) {
+    Class vcClass = objc_getClass("UIViewController");
+    if (!vcClass) return;
+    Method m = class_getInstanceMethod(vcClass, @selector(viewDidAppear:));
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id self, BOOL animated) {
+        @try {
+            const char *selfName = object_getClassName(self);
+            if (gVCLog) {
+                [gVCLog appendFormat:@"APPEAR: %s\n", selfName];
+                [[UIPasteboard generalPasteboard] setString:gVCLog];
+            }
+        } @catch (NSException *e) {}
+        ((void(*)(id, SEL, BOOL))orig)(self, @selector(viewDidAppear:), animated);
+    }));
 }
 
-static NSString *fake_activation_state(id self, SEL _cmd) {
-    return @"activated";
-}
-
-static BOOL fake_bool_yes(id self, SEL _cmd) {
-    return YES;
-}
-
-static void hook_zero_activation(void) {
+static void dumpZeroClasses(void) {
+    NSMutableString *out = [NSMutableString stringWithString:gVCLog ?: @""];
+    [out appendString:@"\n=== EXTENSIONOVA CLASSES ===\n"];
     int numClasses = objc_getClassList(NULL, 0);
     if (numClasses <= 0) return;
     Class *classes = (Class *)malloc(sizeof(Class) * numClasses);
     numClasses = objc_getClassList(classes, numClasses);
-
-    SEL selUnlock = sel_registerName("unlockWithLicenseFromString:error:");
-    SEL selActivate = sel_registerName("ActivateTheFollowingCodeAfter:");
-    SEL selActivateHandler = sel_registerName("ActivateTheFollowingCodeAfter:handler:");
-    SEL selState = sel_registerName("activationState");
-
-    SEL boolSels[] = {
-        sel_registerName("isActivated"),
-        sel_registerName("isLicensed"),
-        sel_registerName("isPremium"),
-        sel_registerName("isPaid"),
-        sel_registerName("hasLicense"),
-        sel_registerName("isSubscribed"),
-        sel_registerName("isPro"),
-        sel_registerName("isVIP"),
-    };
+    NSArray *kws = @[@"zero", @"zr", @"sl", @"activ", @"pledge", @"licen", @"prem", @"paid", @"sub", @"login", @"auth", @"code", @"pay", @"lock", @"unlock", @"gate", @"verify", @"trial", @"vip", @"pro", @"private", @"legacy", @"alert", @"sheet", @"window", @"controller", @"vc"];
 
     for (int i = 0; i < numClasses; i++) {
         Class cls = classes[i];
-        Method m;
-
-        m = class_getInstanceMethod(cls, selUnlock);
-        if (m) method_setImplementation(m, (IMP)fake_unlock);
-        m = class_getClassMethod(cls, selUnlock);
-        if (m) method_setImplementation(m, (IMP)fake_unlock);
-
-        m = class_getInstanceMethod(cls, selActivate);
-        if (m) method_setImplementation(m, (IMP)fake_activate_after);
-        m = class_getClassMethod(cls, selActivate);
-        if (m) method_setImplementation(m, (IMP)fake_activate_after);
-
-        m = class_getInstanceMethod(cls, selActivateHandler);
-        if (m) method_setImplementation(m, (IMP)fake_activate_after);
-        m = class_getClassMethod(cls, selActivateHandler);
-        if (m) method_setImplementation(m, (IMP)fake_activate_after);
-
-        m = class_getInstanceMethod(cls, selState);
-        if (m) method_setImplementation(m, (IMP)fake_activation_state);
-
-        for (int j = 0; j < sizeof(boolSels)/sizeof(boolSels[0]); j++) {
-            m = class_getInstanceMethod(cls, boolSels[j]);
-            if (m) method_setImplementation(m, (IMP)fake_bool_yes);
-            m = class_getClassMethod(cls, boolSels[j]);
-            if (m) method_setImplementation(m, (IMP)fake_bool_yes);
+        const char *cname = class_getName(cls);
+        if (!cname) continue;
+        NSString *name = [NSString stringWithUTF8String:cname];
+        Dl_info info;
+        BOOL inExt = NO;
+        if (dladdr((__bridge void *)cls, &info) && info.dli_fname) {
+            NSString *fname = [NSString stringWithUTF8String:info.dli_fname];
+            if ([fname containsString:@"ExtensionOVA"]) inExt = YES;
         }
+        if (!inExt) continue;
+
+        NSString *lower = [name lowercaseString];
+        BOOL match = NO;
+        for (NSString *kw in kws) {
+            if ([lower containsString:kw]) { match = YES; break; }
+        }
+        if (!match) continue;
+
+        [out appendFormat:@"C: %@\n", name];
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        for (unsigned int j = 0; j < count && j < 50; j++) {
+            [out appendFormat:@"  - %s\n", sel_getName(method_getName(methods[j]))];
+        }
+        free(methods);
+
+        Class meta = object_getClass(cls);
+        if (meta) {
+            methods = class_copyMethodList(meta, &count);
+            for (unsigned int j = 0; j < count && j < 30; j++) {
+                [out appendFormat:@"  + %s\n", sel_getName(method_getName(methods[j]))];
+            }
+            free(methods);
+        }
+        if (out.length > 180000) break;
     }
     free(classes);
-}
-
-// ═════════ NSUserDefaults activation spoof ═════════
-
-static BOOL keyMatchesActivation(NSString *key) {
-    if (!key) return NO;
-    NSString *lower = [key lowercaseString];
-    NSArray *patterns = @[@"activ", @"licen", @"paid", @"prem", @"subscri", @"zero", @"code", @"trial", @"unlock", @"verify", @"pledge", @"ispro", @"vip"];
-    for (NSString *p in patterns) {
-        if ([lower containsString:p]) return YES;
-    }
-    return NO;
-}
-
-static void hook_userdefaults(void) {
-    Class NSUserDefaultsClass = objc_getClass("NSUserDefaults");
-    if (!NSUserDefaultsClass) return;
-
-    Method boolM = class_getInstanceMethod(NSUserDefaultsClass, @selector(boolForKey:));
-    if (boolM) {
-        IMP orig = method_getImplementation(boolM);
-        method_setImplementation(boolM, imp_implementationWithBlock(^BOOL(id self, NSString *key) {
-            if (keyMatchesActivation(key)) return YES;
-            return ((BOOL(*)(id, SEL, NSString*))orig)(self, @selector(boolForKey:), key);
-        }));
-    }
-
-    Method objM = class_getInstanceMethod(NSUserDefaultsClass, @selector(objectForKey:));
-    if (objM) {
-        IMP orig = method_getImplementation(objM);
-        method_setImplementation(objM, imp_implementationWithBlock(^id(id self, NSString *key) {
-            if (keyMatchesActivation(key)) return @YES;
-            return ((id(*)(id, SEL, NSString*))orig)(self, @selector(objectForKey:), key);
-        }));
-    }
-
-    Method strM = class_getInstanceMethod(NSUserDefaultsClass, @selector(stringForKey:));
-    if (strM) {
-        IMP orig = method_getImplementation(strM);
-        method_setImplementation(strM, imp_implementationWithBlock(^NSString*(id self, NSString *key) {
-            if (keyMatchesActivation(key)) return @"activated";
-            return ((NSString*(*)(id, SEL, NSString*))orig)(self, @selector(stringForKey:), key);
-        }));
-    }
-
-    Method intM = class_getInstanceMethod(NSUserDefaultsClass, @selector(integerForKey:));
-    if (intM) {
-        IMP orig = method_getImplementation(intM);
-        method_setImplementation(intM, imp_implementationWithBlock(^NSInteger(id self, NSString *key) {
-            if (keyMatchesActivation(key)) return 1;
-            return ((NSInteger(*)(id, SEL, NSString*))orig)(self, @selector(integerForKey:), key);
-        }));
-    }
+    [[UIPasteboard generalPasteboard] setString:out];
 }
 
 // ═════════ constructor ═════════
 
 __attribute__((constructor))
 static void init_spoof(void) {
+    gVCLog = [NSMutableString new];
+
     dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_GLOBAL);
     dlopen("/System/Library/PrivateFrameworks/MobileGestalt.framework/MobileGestalt", RTLD_LAZY | RTLD_GLOBAL);
 
@@ -430,17 +398,11 @@ static void init_spoof(void) {
     }
 
     init_appattest();
+    hook_vc_present();
+    hook_vc_appear();
 
-    hook_zero_activation();
-    hook_userdefaults();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ hook_zero_activation(); hook_userdefaults(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ dumpZeroClasses(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ dumpZeroClasses(); });
 }
