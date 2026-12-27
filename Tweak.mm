@@ -260,7 +260,14 @@ static BOOL fake_unlock(id self, SEL _cmd, id license, NSError **error) {
 }
 
 static void fake_activate_after(id self, SEL _cmd, id arg) {
-    // نبلع النداء بدون تنفيذ شرط التفعيل
+}
+
+static NSString *fake_activation_state(id self, SEL _cmd) {
+    return @"activated";
+}
+
+static BOOL fake_bool_yes(id self, SEL _cmd) {
+    return YES;
 }
 
 static void hook_zero_activation(void) {
@@ -272,6 +279,18 @@ static void hook_zero_activation(void) {
     SEL selUnlock = sel_registerName("unlockWithLicenseFromString:error:");
     SEL selActivate = sel_registerName("ActivateTheFollowingCodeAfter:");
     SEL selActivateHandler = sel_registerName("ActivateTheFollowingCodeAfter:handler:");
+    SEL selState = sel_registerName("activationState");
+
+    SEL boolSels[] = {
+        sel_registerName("isActivated"),
+        sel_registerName("isLicensed"),
+        sel_registerName("isPremium"),
+        sel_registerName("isPaid"),
+        sel_registerName("hasLicense"),
+        sel_registerName("isSubscribed"),
+        sel_registerName("isPro"),
+        sel_registerName("isVIP"),
+    };
 
     for (int i = 0; i < numClasses; i++) {
         Class cls = classes[i];
@@ -291,6 +310,16 @@ static void hook_zero_activation(void) {
         if (m) method_setImplementation(m, (IMP)fake_activate_after);
         m = class_getClassMethod(cls, selActivateHandler);
         if (m) method_setImplementation(m, (IMP)fake_activate_after);
+
+        m = class_getInstanceMethod(cls, selState);
+        if (m) method_setImplementation(m, (IMP)fake_activation_state);
+
+        for (int j = 0; j < sizeof(boolSels)/sizeof(boolSels[0]); j++) {
+            m = class_getInstanceMethod(cls, boolSels[j]);
+            if (m) method_setImplementation(m, (IMP)fake_bool_yes);
+            m = class_getClassMethod(cls, boolSels[j]);
+            if (m) method_setImplementation(m, (IMP)fake_bool_yes);
+        }
     }
     free(classes);
 }
@@ -350,12 +379,14 @@ static void init_spoof(void) {
     init_appattest();
 
     hook_zero_activation();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        hook_zero_activation();
-    });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        hook_zero_activation();
-    });
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ hook_zero_activation(); });
 }
